@@ -250,7 +250,7 @@ test('con copias repetidas coincide con tm.jar usando dummies y opciones quitada
     // Mismo formato que arma advance-events.
     const removed = new Set(mine.removedWants.map((x) => `${x.item}|${x.wanted}`));
     const dummyFor = new Map<string, Map<string, string>>();
-    const lines = ['#! LINEAR-PRIORITIES SMALL-STEP=0 REQUIRE-USERNAMES HIDE-ERRORS'];
+    const lines = ['#! ALLOW-DUMMIES LINEAR-PRIORITIES SMALL-STEP=0 REQUIRE-USERNAMES HIDE-ERRORS'];
     mine.copyGroups.forEach((cg, k) => {
       for (const item of cg.items) {
         if (!dummyFor.has(item)) dummyFor.set(item, new Map());

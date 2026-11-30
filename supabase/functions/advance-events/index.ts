@@ -240,7 +240,7 @@ async function runMatching(ev: EventRow): Promise<string> {
     }
     dummyLines.push(`(${userName.get(cg.owner)}) ${name} : ${cg.copies.map((id) => code.get(id)).join(' ')}`);
   });
-  const lines = ['#! SMALL-STEP=0 LINEAR-PRIORITIES REQUIRE-COLONS REQUIRE-USERNAMES HIDE-ERRORS', '', '!BEGIN-OFFICIAL-NAMES'];
+  const lines = ['#! ALLOW-DUMMIES SMALL-STEP=0 LINEAR-PRIORITIES REQUIRE-COLONS REQUIRE-USERNAMES HIDE-ERRORS', '', '!BEGIN-OFFICIAL-NAMES'];
   for (const r of rows) lines.push(`${code.get(r.id)} ${clean(r.title)}`);
   lines.push('!END-OFFICIAL-NAMES', '');
   lines.push(...dummyLines);

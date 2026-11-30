@@ -22,12 +22,12 @@ Las etapas **nunca avanzan solas por fecha** (decisión de Chino): siempre las i
 
 ## Comandos
 - `npm test`: tests del algoritmo (Node 22.18+ ejecuta `.ts` directamente).
-- `TM_JAR=/ruta/tm.jar npm run test:jar`: además compara contra TradeMaximizer (requiere Java).
+- `TM_JAR=/ruta/tm.jar npm run test:jar`: además compara contra TradeMaximizer (requiere Java). Los archivos con dummy items necesitan la opción `ALLOW-DUMMIES`.
 - `npm --prefix web install` y `npm --prefix web run dev`: frontend en desarrollo.
 - `npm --prefix web run build`: typecheck (`tsc --noEmit`) + build. Debe pasar siempre.
 - `npm run seed -- usuarios|juegos|deseos|borrar`: datos de prueba (usuarios `pruebaNN@mathtrade.test`, clave `prueba1234`). Usa la service role key de `scripts/.env` (ver `scripts/.env.example`). Solo desarrollo: **nunca contra producción** (el script se niega, salvo `borrar`).
 - Sin `BGG_TOKEN`, `bgg-search` responde con la lista fija de `_shared/demo-games.ts` (`demo: true`) y no toca la cache.
-- `npm run simular -- [evento]`: simulación de **solo lectura** del cierre de la etapa 2 con los datos reales (con y sin protección de copias, tiempos, deseos que se perderían por el límite de filas). Solo imprime totales. Lee `scripts/.env.produccion` (ignorado por git).
+- `npm run simular -- [evento] [--tm ruta/tm.jar]`: simulación de **solo lectura** del cierre de la etapa 2 con los datos reales (con y sin protección de copias, tiempos, deseos que se perderían por el límite de filas). Con `--tm` también corre TradeMaximizer sobre la misma entrada (como lo corrían antes: `#! ALLOW-DUMMIES REQUIRE-USERNAMES`, y con la protección) y muestra una tabla comparativa. Solo imprime totales; los archivos de TradeMaximizer quedan en `scripts/salida/` (ignorada por git, con códigos en vez de nombres). Lee `scripts/.env.produccion` (ignorado por git).
 - Edge Functions: `npx deno check --node-modules-dir=none supabase/functions/<nombre>/index.ts` para tipos (sin salida = sin errores; el flag evita que Deno busque dependencias en `node_modules`); deploy con `supabase functions deploy <nombre>`.
 - Consultas con muchas filas: Supabase corta en 1000 filas (Max rows) **sin avisar**. Toda lectura que pueda superar eso se pagina con `.range()` y un orden estable.
 

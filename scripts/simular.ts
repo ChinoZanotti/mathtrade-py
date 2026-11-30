@@ -1,13 +1,22 @@
 // Simulación de SOLO LECTURA del cierre de la etapa 2 con los datos reales de un evento.
 // Corre el algoritmo localmente con y sin protección contra copias duplicadas y muestra
 // solo totales: nunca imprime listas de deseos, nombres ni ids de juegos (son privados).
-// No escribe nada: solo hace GET.
+// No escribe nada en la base: solo hace GET.
 //
-//   node --env-file=scripts/.env.produccion scripts/simular.ts [evento]
+//   node --env-file=scripts/.env.produccion scripts/simular.ts [evento] [--tm ruta/a/tm.jar]
 //
 // [evento] es el id; si se omite, se usa el último evento en etapa 2 (wanting).
+// Con --tm también corre TradeMaximizer (requiere Java; `java` en el PATH o la variable JAVA)
+// sobre la misma entrada y compara. Los archivos de entrada y salida de TradeMaximizer
+// quedan en scripts/salida/ (ignorada por git: contienen las listas de deseos, con
+// códigos en lugar de nombres).
+//
 // scripts/.env.produccion (no se sube a git) lleva SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY
 // (la "Secret key" sb_secret_... de Project Settings → API Keys, o la service_role legacy).
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { findTrades, type MatchItem, type MatchResult } from '../supabase/functions/_shared/matcher.ts';
 
 const URL_BASE = process.env.SUPABASE_URL?.replace(/\/$/, '');
@@ -15,6 +24,9 @@ const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 /** Supabase devuelve como máximo 1000 filas por consulta (Max rows). */
 const PAGE = 1000;
+
+/** Carpeta para los archivos de TradeMaximizer (ignorada por git). */
+const OUT_DIR = join(dirname(fileURLToPath(import.meta.url)), 'salida');
 
 async function get<T>(path: string): Promise<T> {
   // Las claves nuevas (sb_secret_...) no son JWT: van solo en `apikey`. Las legacy (eyJ...) también en Authorization.
@@ -42,9 +54,33 @@ interface EventRow {
   status: string;
 }
 
+/** Resumen comparable de una corrida (nuestra o de TradeMaximizer). */
+interface Summary {
+  trades: number;
+  groups: number;
+  biggest: number;
+  sumSquares: number;
+  dupCases: number;
+  ms: number;
+}
+
+function parseArgs(argv: string[]) {
+  let eventId: string | undefined;
+  let tm: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--tm') tm = argv[++i];
+    else if (!argv[i].startsWith('--')) eventId = argv[i];
+    else throw new Error(`Opción desconocida: ${argv[i]}`);
+  }
+  if (argv.includes('--tm') && !tm) throw new Error('Falta la ruta después de --tm.');
+  return { eventId, tm };
+}
+
 async function main() {
   if (!URL_BASE || !KEY) throw new Error('Faltan SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY (ver el encabezado del script).');
-  const eventId = process.argv[2];
+  const { eventId, tm } = parseArgs(process.argv.slice(2));
+  if (tm && !existsSync(tm)) throw new Error(`No existe ${tm}.`);
+
   const q = eventId ? `id=eq.${encodeURIComponent(eventId)}` : 'status=eq.wanting&order=created_at.desc&limit=1';
   const [ev] = await get<EventRow[]>(`events?select=id,title,status&${q}`);
   if (!ev) throw new Error(eventId ? `No existe el evento ${eventId}.` : 'No hay ningún evento en etapa 2.');
@@ -55,7 +91,7 @@ async function main() {
   const ids = rows.map((r) => r.id);
 
   // Igual que advance-events: bloques de 200 juegos. Además se cuenta cuántas filas
-  // trae cada bloque, para detectar si la función perdía deseos por el límite de 1000.
+  // trae cada bloque, para mostrar cuántos deseos perdía la versión sin paginar.
   const wants = new Map<string, string[]>();
   let totalWants = 0;
   let maxChunk = 0;
@@ -88,34 +124,36 @@ async function main() {
 
   const ownerOf = new Map(rows.map((r) => [r.id, r.owner_id]));
   const bggOf = new Map(rows.map((r) => [r.id, r.bgg_id]));
-  /** Casos (persona, título) que reciben dos o más copias. */
-  function duplicates(r: MatchResult): { cases: number; extraCopies: number } {
+  /** Casos (persona, título) que reciben dos o más copias. `receives`: juego propio -> juego recibido. */
+  function dupCases(receives: Iterable<[string, string]>): number {
     const count = new Map<string, number>();
-    for (const [mine, got] of Object.entries(r.receives)) {
+    for (const [mine, got] of receives) {
       const key = `${ownerOf.get(mine)}|${bggOf.get(got)}`;
       count.set(key, (count.get(key) ?? 0) + 1);
     }
-    let cases = 0;
-    let extraCopies = 0;
-    for (const c of count.values()) {
-      if (c > 1) {
-        cases++;
-        extraCopies += c - 1;
-      }
-    }
-    return { cases, extraCopies };
+    return [...count.values()].filter((c) => c > 1).length;
   }
 
-  function timed(list: MatchItem[]) {
+  function ours(list: MatchItem[]): { r: MatchResult; s: Summary } {
     const t = performance.now();
     const r = findTrades(list, { seed, iterations });
-    return { r, ms: Math.round(performance.now() - t) };
+    const ms = Math.round(performance.now() - t);
+    const st = r.stats;
+    return {
+      r,
+      s: {
+        trades: st.numTrades,
+        groups: st.numGroups,
+        biggest: Math.max(0, ...st.groupSizes),
+        sumSquares: st.sumSquares,
+        dupCases: dupCases(Object.entries(r.receives)),
+        ms,
+      },
+    };
   }
 
-  const sin = timed(items.map(({ group: _g, ...it }) => it));
-  const con = timed(items);
-  const dSin = duplicates(sin.r);
-  const dCon = duplicates(con.r);
+  const sin = ours(items.map(({ group: _g, ...it }) => it));
+  const con = ours(items);
 
   const people = new Set(rows.map((r) => r.owner_id)).size;
   const titles = new Set(rows.map((r) => r.bgg_id)).size;
@@ -130,21 +168,115 @@ async function main() {
   console.log(`Deseos: ${totalWants} en total, ${withWants} juegos con al menos uno. Iteraciones: ${iterations}.`);
   console.log(
     maxChunk > PAGE
-      ? `ATENCIÓN: un bloque de 200 juegos trae ${maxChunk} deseos. La versión actual de advance-events (sin paginar) perdería ${lostOld}.`
-      : `Bloque más grande: ${maxChunk} deseos (límite 1000): la versión actual de advance-events no pierde deseos.`,
+      ? `Un bloque de 200 juegos trae ${maxChunk} deseos: la versión anterior de advance-events (sin paginar) habría perdido ${lostOld}.`
+      : `Bloque más grande: ${maxChunk} deseos (límite 1000): ni la versión anterior perdía deseos.`,
   );
-  console.log('');
-  console.log(`Sin protección: ${sin.r.stats.numTrades} intercambios, ${sin.r.stats.numGroups} ciclos, ${sin.ms} ms.`);
   console.log(
-    `  Personas que recibirían copias repetidas de un título: ${dSin.cases} casos (${dSin.extraCopies} copias de más).`,
+    `Protección: ${con.r.copyGroups.length} nodos intermedios, ${con.r.removedWants.length} opciones quitadas en ` +
+      `${con.r.stats.duplicateRounds} vueltas.`,
   );
-  console.log(`Con protección: ${con.r.stats.numTrades} intercambios, ${con.r.stats.numGroups} ciclos, ${con.ms} ms.`);
-  console.log(
-    `  Copias repetidas: ${dCon.cases} casos. Nodos intermedios: ${con.r.copyGroups.length}. ` +
-      `Opciones quitadas: ${con.r.removedWants.length} en ${con.r.stats.duplicateRounds} vueltas.`,
-  );
+
+  const table: [string, Summary][] = [
+    ['Nuestro, sin protección', sin.s],
+    ['Nuestro, con protección', con.s],
+  ];
+
+  if (tm) {
+    // Códigos sin datos personales: G0001... por juego, P01... por persona.
+    const code = new Map(rows.map((r, i) => [r.id, `G${String(i + 1).padStart(4, '0')}`]));
+    const byCode = new Map([...code].map(([id, c]) => [c, id]));
+    const owners = [...new Set(rows.map((r) => r.owner_id))];
+    const user = new Map(owners.map((o, i) => [o, `P${String(i + 1).padStart(2, '0')}`]));
+
+    // 1. Como lo corrían antes: mismas opciones y los deseos tal cual.
+    const raw = ['#! ALLOW-DUMMIES REQUIRE-USERNAMES', ''];
+    for (const r of rows) {
+      raw.push(`(${user.get(r.owner_id)}) ${code.get(r.id)} : ${(wants.get(r.id) ?? []).map((id) => code.get(id)).join(' ')}`);
+    }
+
+    // 2. Con la protección: como el archivo que guarda advance-events (dummies + opciones quitadas).
+    const removed = new Set(con.r.removedWants.map((x) => `${x.item}|${x.wanted}`));
+    const dummyFor = new Map<string, Map<string, string>>();
+    const prot = ['#! ALLOW-DUMMIES REQUIRE-USERNAMES', ''];
+    con.r.copyGroups.forEach((cg, k) => {
+      const name = `%D${k + 1}`;
+      for (const item of cg.items) {
+        let m = dummyFor.get(item);
+        if (!m) dummyFor.set(item, (m = new Map()));
+        for (const c of cg.copies) m.set(c, name);
+      }
+      prot.push(`(${user.get(cg.owner)}) ${name} : ${cg.copies.map((id) => code.get(id)).join(' ')}`);
+    });
+    for (const r of rows) {
+      const w = new Set<string>();
+      for (const id of wants.get(r.id) ?? []) {
+        if (!removed.has(`${r.id}|${id}`)) w.add(dummyFor.get(r.id)?.get(id) ?? code.get(id)!);
+      }
+      prot.push(`(${user.get(r.owner_id)}) ${code.get(r.id)} : ${[...w].join(' ')}`);
+    }
+
+    const dir = OUT_DIR;
+    mkdirSync(dir, { recursive: true });
+    const java = process.env.JAVA || 'java';
+    function runTm(name: string, lines: string[]): Summary {
+      const input = lines.join('\n') + '\n';
+      writeFileSync(join(dir, `${name}-entrada.txt`), input);
+      const t = performance.now();
+      let out: string;
+      try {
+        out = execFileSync(java, ['-jar', tm!], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      } catch (err) {
+        const e = err as { code?: string };
+        if (e.code === 'ENOENT') throw new Error('No encuentro Java: abrí una terminal nueva o definí JAVA=ruta\\java.exe.');
+        throw err;
+      }
+      const ms = Math.round(performance.now() - t);
+      writeFileSync(join(dir, `${name}-resultado.txt`), out);
+      // Solo la sección TRADE LOOPS: "(P01) G0001  receives (P02) G0002", ciclos separados por línea vacía.
+      const loops = out.split('TRADE LOOPS')[1]?.split('ITEM SUMMARY')[0] ?? '';
+      const receives: [string, string][] = [];
+      const sizes: number[] = [];
+      let size = 0;
+      for (const line of loops.split(/\r?\n/).slice(1)) {
+        const m = /^\(\S+\)\s+(G\d+)\s+receives\s+\(\S+\)\s+(G\d+)/.exec(line.trim());
+        if (m) {
+          receives.push([byCode.get(m[1])!, byCode.get(m[2])!]);
+          size++;
+        } else if (size > 0) {
+          sizes.push(size);
+          size = 0;
+        }
+      }
+      if (size > 0) sizes.push(size);
+      const num = (re: RegExp) => Number(re.exec(out)?.[1] ?? NaN);
+      const trades = num(/Num trades\s*=\s*(\d+)/);
+      if (trades !== receives.length) throw new Error(`No pude leer la salida de TradeMaximizer (${name}): ver ${dir}.`);
+      return {
+        trades,
+        groups: sizes.length,
+        biggest: Math.max(0, ...sizes),
+        sumSquares: sizes.reduce((a, x) => a + x * x, 0),
+        dupCases: dupCases(receives),
+        ms,
+      };
+    }
+
+    table.push(['TradeMaximizer, como antes', runTm('tm-como-antes', raw)]);
+    table.push(['TradeMaximizer, con protección', runTm('tm-con-proteccion', prot)]);
+  }
+
   console.log('');
-  console.log('Tiempo medido en esta máquina: en Supabase puede ser distinto. Nada se escribió en la base.');
+  const head = ['', 'Intercambios', 'Ciclos', 'Ciclo más grande', 'Suma cuadrados', 'Copias repetidas', 'ms'];
+  const body = table.map(([name, s]) => [name, s.trades, s.groups, s.biggest, s.sumSquares, s.dupCases, s.ms].map(String));
+  const widths = head.map((h, i) => Math.max(h.length, ...body.map((r) => r[i].length)));
+  const fmt = (r: string[]) => r.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ');
+  console.log(fmt(head));
+  for (const r of body) console.log(fmt(r));
+  console.log('');
+  console.log('"Copias repetidas" = personas que recibirían 2 o más copias del mismo título.');
+  console.log('"Suma cuadrados" = suma de los tamaños de ciclo al cuadrado: menor = ciclos más cortos.');
+  if (tm) console.log(`Archivos de TradeMaximizer (con códigos, sin nombres) en ${OUT_DIR}.`);
+  console.log('Tiempos medidos en esta máquina. Nada se escribió en la base.');
 }
 
 main().catch((err) => {
