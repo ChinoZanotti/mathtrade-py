@@ -6,7 +6,7 @@
 //   node --env-file=scripts/.env.produccion scripts/simular.ts [evento] [--tm ruta/a/tm.jar]
 //
 // [evento] es el id; si se omite, se usa el último evento en etapa 2 (wanting).
-// Con --tm también corre TradeMaximizer (requiere Java; `java` en el PATH o la variable JAVA)
+// Con --tm también corre TradeMaximizer (requiere Java: lo busca en JAVA, JAVA_HOME, el PATH y Program Files)
 // sobre la misma entrada y compara. Los archivos de entrada y salida de TradeMaximizer
 // quedan en scripts/salida/ (ignorada por git: contienen las listas de deseos, con
 // códigos en lugar de nombres).
@@ -16,7 +16,7 @@
 // scripts/.env.produccion (no se sube a git) lleva SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY
 // (la "Secret key" sb_secret_... de Project Settings → API Keys, o la service_role legacy).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTrades, type MatchItem, type MatchResult } from '../supabase/functions/_shared/matcher.ts';
@@ -67,6 +67,38 @@ interface Summary {
   ms: number;
 }
 
+/**
+ * Ejecutable de Java: la variable JAVA, JAVA_HOME, el PATH o las carpetas de instalación
+ * habituales en Windows (la terminal de VS Code no ve el PATH nuevo hasta reiniciar VS Code).
+ */
+function findJava(): string {
+  const exe = process.platform === 'win32' ? 'java.exe' : 'java';
+  const candidates: string[] = [];
+  if (process.env.JAVA) candidates.push(process.env.JAVA);
+  if (process.env.JAVA_HOME) candidates.push(join(process.env.JAVA_HOME, 'bin', exe));
+  candidates.push('java');
+  if (process.platform === 'win32') {
+    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (!base) continue;
+      for (const vendor of ['Eclipse Adoptium', 'Java', 'Microsoft', 'Zulu', 'Amazon Corretto']) {
+        const dir = join(base, vendor);
+        if (!existsSync(dir)) continue;
+        for (const v of readdirSync(dir).sort().reverse()) candidates.push(join(dir, v, 'bin', exe));
+      }
+    }
+  }
+  for (const c of candidates) {
+    if (c !== 'java' && !existsSync(c)) continue;
+    try {
+      execFileSync(c, ['-version'], { stdio: 'ignore' });
+      return c;
+    } catch {
+      // probar el siguiente
+    }
+  }
+  throw new Error('No encuentro Java. Instalalo (winget install EclipseAdoptium.Temurin.21.JRE) o definí JAVA=ruta\\java.exe.');
+}
+
 function parseArgs(argv: string[]) {
   let eventId: string | undefined;
   let tm: string | undefined;
@@ -85,6 +117,8 @@ async function main() {
   if (!URL_BASE || !KEY) throw new Error('Faltan SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY (ver el encabezado del script).');
   const { eventId, tm, report } = parseArgs(process.argv.slice(2));
   if (tm && !existsSync(tm)) throw new Error(`No existe ${tm}.`);
+  // Se busca antes de leer nada, para no fallar a mitad de camino.
+  const java = tm ? findJava() : null;
 
   const q = eventId ? `id=eq.${encodeURIComponent(eventId)}` : 'status=eq.wanting&order=created_at.desc&limit=1';
   const [ev] = await get<EventRow[]>(`events?select=id,title,status&${q}`);
@@ -230,19 +264,11 @@ async function main() {
 
     const dir = OUT_DIR;
     mkdirSync(dir, { recursive: true });
-    const java = process.env.JAVA || 'java';
     function runTm(name: string, lines: string[]): Summary {
       const input = lines.join('\n') + '\n';
       writeFileSync(join(dir, `${name}-entrada.txt`), input);
       const t = performance.now();
-      let out: string;
-      try {
-        out = execFileSync(java, ['-jar', tm!], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      } catch (err) {
-        const e = err as { code?: string };
-        if (e.code === 'ENOENT') throw new Error('No encuentro Java: abrí una terminal nueva o definí JAVA=ruta\\java.exe.');
-        throw err;
-      }
+      const out = execFileSync(java!, ['-jar', tm!], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       const ms = Math.round(performance.now() - t);
       writeFileSync(join(dir, `${name}-resultado.txt`), out);
       // Solo la sección TRADE LOOPS: "(P01) G0001  receives (P02) G0002", ciclos separados por línea vacía.
@@ -275,7 +301,7 @@ async function main() {
     }
 
     table.push(['TradeMaximizer, como antes', runTm('tm-como-antes', raw)]);
-    table.push(['TradeMaximizer, con protección', runTm('tm-con-proteccion', prot)]);
+    table.push(['TradeMaximizer, archivo de verificación', runTm('tm-verificacion', prot)]);
   }
 
   console.log('');
@@ -288,6 +314,13 @@ async function main() {
   console.log('');
   console.log('"Copias repetidas" = personas que recibirían 2 o más copias del mismo título.');
   console.log('"Suma cuadrados" = suma de los tamaños de ciclo al cuadrado: menor = ciclos más cortos.');
+  if (tm) {
+    console.log(
+      '"Archivo de verificación" = la entrada que guarda advance-events (dummies + opciones quitadas). Sirve para ' +
+        'comprobar la cantidad de intercambios; TradeMaximizer puede elegir otra solución con copias repetidas, ' +
+        'porque la verificación final contra duplicados es nuestra.',
+    );
+  }
   if (tm) console.log(`Archivos de TradeMaximizer (con códigos, sin nombres) en ${OUT_DIR}.`);
   console.log('Tiempos medidos en esta máquina. Nada se escribió en la base.');
 
