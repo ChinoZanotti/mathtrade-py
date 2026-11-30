@@ -154,14 +154,32 @@ async function emailsFor(client: SupabaseClient, ids: Set<string>): Promise<Map<
   return out;
 }
 
+/**
+ * Supabase devuelve como máximo 1000 filas por consulta (Max rows) y corta sin
+ * avisar: hay que paginar. `page(from, to)` debe usar un orden estable.
+ */
+const PAGE = 1000;
+async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw error;
+    out.push(...(data ?? []));
+    if ((data ?? []).length < PAGE) return out;
+  }
+}
+
 async function runMatching(ev: EventRow): Promise<string> {
-  const { data: itemRows, error: e1 } = await admin
-    .from('event_items')
-    .select('id, owner_id, title, bgg_id, profiles(display_name)')
-    .eq('event_id', ev.id)
-    .order('created_at');
-  if (e1) throw e1;
-  const rows = (itemRows ?? []) as unknown as {
+  const itemRows = await allRows((from, to) =>
+    admin
+      .from('event_items')
+      .select('id, owner_id, title, bgg_id, profiles(display_name)')
+      .eq('event_id', ev.id)
+      .order('created_at')
+      .order('id')
+      .range(from, to),
+  );
+  const rows = itemRows as unknown as {
     id: string;
     owner_id: string;
     title: string;
@@ -172,9 +190,16 @@ async function runMatching(ev: EventRow): Promise<string> {
 
   const wants = new Map<string, string[]>();
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await admin.from('item_wants').select('item_id, wanted_item_id').in('item_id', ids.slice(i, i + 200));
-    if (error) throw error;
-    for (const w of data ?? []) {
+    const data = await allRows((from, to) =>
+      admin
+        .from('item_wants')
+        .select('item_id, wanted_item_id')
+        .in('item_id', ids.slice(i, i + 200))
+        .order('item_id')
+        .order('wanted_item_id')
+        .range(from, to),
+    );
+    for (const w of data) {
       const list = wants.get(w.item_id as string) ?? [];
       list.push(w.wanted_item_id as string);
       wants.set(w.item_id as string, list);

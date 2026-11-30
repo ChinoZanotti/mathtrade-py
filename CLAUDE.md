@@ -27,7 +27,9 @@ Las etapas **nunca avanzan solas por fecha** (decisión de Chino): siempre las i
 - `npm --prefix web run build`: typecheck (`tsc --noEmit`) + build. Debe pasar siempre.
 - `npm run seed -- usuarios|juegos|deseos|borrar`: datos de prueba (usuarios `pruebaNN@mathtrade.test`, clave `prueba1234`). Usa la service role key de `scripts/.env` (ver `scripts/.env.example`). Solo desarrollo: **nunca contra producción** (el script se niega, salvo `borrar`).
 - Sin `BGG_TOKEN`, `bgg-search` responde con la lista fija de `_shared/demo-games.ts` (`demo: true`) y no toca la cache.
-- Edge Functions: `deno check supabase/functions/*/index.ts` para tipos; deploy con `supabase functions deploy <nombre>`.
+- `npm run simular -- [evento]`: simulación de **solo lectura** del cierre de la etapa 2 con los datos reales (con y sin protección de copias, tiempos, deseos que se perderían por el límite de filas). Solo imprime totales. Lee `scripts/.env.produccion` (ignorado por git).
+- Edge Functions: `npx deno check --node-modules-dir=none supabase/functions/<nombre>/index.ts` para tipos (sin salida = sin errores; el flag evita que Deno busque dependencias en `node_modules`); deploy con `supabase functions deploy <nombre>`.
+- Consultas con muchas filas: Supabase corta en 1000 filas (Max rows) **sin avisar**. Toda lectura que pueda superar eso se pagina con `.range()` y un orden estable.
 
 ## Reglas importantes
 - `supabase/functions/_shared/matcher.ts` es el corazón: no usar dependencias, debe correr igual en Deno y Node. Todo cambio ahí exige `npm test` y, si es posible, `test:jar`.

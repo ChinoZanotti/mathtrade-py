@@ -51,7 +51,8 @@ async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T
     ...init,
     headers: {
       apikey: KEY!,
-      Authorization: `Bearer ${KEY}`,
+      // Las claves nuevas (sb_secret_...) no son JWT: van solo en `apikey`.
+      ...(KEY!.startsWith('eyJ') ? { Authorization: `Bearer ${KEY}` } : {}),
       'Content-Type': 'application/json',
       ...(init.headers as Record<string, string> | undefined),
     },
