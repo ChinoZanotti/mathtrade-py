@@ -157,11 +157,17 @@ async function emailsFor(client: SupabaseClient, ids: Set<string>): Promise<Map<
 async function runMatching(ev: EventRow): Promise<string> {
   const { data: itemRows, error: e1 } = await admin
     .from('event_items')
-    .select('id, owner_id, title, profiles(display_name)')
+    .select('id, owner_id, title, bgg_id, profiles(display_name)')
     .eq('event_id', ev.id)
     .order('created_at');
   if (e1) throw e1;
-  const rows = (itemRows ?? []) as unknown as { id: string; owner_id: string; title: string; profiles: { display_name: string } | null }[];
+  const rows = (itemRows ?? []) as unknown as {
+    id: string;
+    owner_id: string;
+    title: string;
+    bgg_id: number;
+    profiles: { display_name: string } | null;
+  }[];
   const ids = rows.map((r) => r.id);
 
   const wants = new Map<string, string[]>();
@@ -179,6 +185,8 @@ async function runMatching(ev: EventRow): Promise<string> {
     id: r.id,
     owner: r.owner_id,
     wants: (wants.get(r.id) ?? []).map((id) => ({ id })),
+    // Copias del mismo juego de BGG: nadie recibe dos.
+    group: String(r.bgg_id),
   }));
 
   // El algoritmo es O(n³) por iteración: menos iteraciones cuando hay muchos juegos.
@@ -188,13 +196,19 @@ async function runMatching(ev: EventRow): Promise<string> {
   const result = findTrades(items, { seed, iterations });
 
   // Archivo de entrada en formato TradeMaximizer, para que cualquiera pueda verificar el resultado.
+  // Sin las opciones que el algoritmo quitó para evitar copias duplicadas: así
+  // TradeMaximizer llega a la misma cantidad de intercambios.
+  const removed = new Set(result.removedWants.map((x) => `${x.item}|${x.wanted}`));
   const code = new Map(rows.map((r, i) => [r.id, `G${String(i + 1).padStart(4, '0')}`]));
   const clean = (s: string) => s.replace(/[()\r\n]/g, ' ').trim();
   const lines = ['#! SMALL-STEP=0 LINEAR-PRIORITIES REQUIRE-COLONS REQUIRE-USERNAMES HIDE-ERRORS', '', '!BEGIN-OFFICIAL-NAMES'];
   for (const r of rows) lines.push(`${code.get(r.id)} ${clean(r.title)}`);
   lines.push('!END-OFFICIAL-NAMES', '');
   for (const r of rows) {
-    const w = (wants.get(r.id) ?? []).map((id) => code.get(id)).filter(Boolean);
+    const w = (wants.get(r.id) ?? [])
+      .filter((id) => !removed.has(`${r.id}|${id}`))
+      .map((id) => code.get(id))
+      .filter(Boolean);
     lines.push(`(${clean(r.profiles?.display_name ?? r.owner_id)}) ${code.get(r.id)} : ${w.join(' ')}`);
   }
 

@@ -86,3 +86,98 @@ test('coincide con tm.jar (cantidad de trades y costo total)', { skip: !JAR || !
     assert.equal(mine.stats.totalCost, cost, `seed ${seed}: costo`);
   }
 });
+
+// --- Copias duplicadas (group) ---
+
+/** Verifica que nadie reciba dos juegos del mismo grupo y que todo trade sea uno que el dueño marcó. */
+function assertValid(items: MatchItem[], r: ReturnType<typeof findTrades>) {
+  const byId = new Map(items.map((it) => [it.id, it]));
+  const seen = new Set<string>();
+  for (const [mine, got] of Object.entries(r.receives)) {
+    const it = byId.get(mine)!;
+    assert.ok(it.wants.some((w) => w.id === got), `${mine} recibe ${got} sin haberlo marcado`);
+    const group = byId.get(got)!.group;
+    if (group === undefined) continue;
+    const key = `${it.owner}|${group}`;
+    assert.ok(!seen.has(key), `${it.owner} recibe dos copias de ${group}`);
+    seen.add(key);
+  }
+}
+
+test('nadie recibe dos copias del mismo juego', () => {
+  // U ofrece A y B; por cada uno marcó una copia distinta de Catan.
+  const items: MatchItem[] = [
+    { id: 'A', owner: 'U', wants: [{ id: 'C1' }] },
+    { id: 'B', owner: 'U', wants: [{ id: 'C2' }] },
+    { id: 'C1', owner: 'V', wants: [{ id: 'A' }], group: 'catan' },
+    { id: 'C2', owner: 'W', wants: [{ id: 'B' }], group: 'catan' },
+  ];
+  // Sin grupos, U se lleva los dos Catan.
+  const sin = findTrades(items.map(({ group: _g, ...it }) => it));
+  assert.equal(sin.stats.numTrades, 4);
+  const r = findTrades(items);
+  assert.equal(r.stats.numTrades, 2);
+  assert.equal(r.removedWants.length, 1);
+  assert.equal(r.stats.duplicateRounds, 1);
+  assertValid(items, r);
+});
+
+test('tras evitar el duplicado busca otro intercambio para el juego que quedó libre', () => {
+  const items: MatchItem[] = [
+    { id: 'A', owner: 'U', wants: [{ id: 'C1', rank: 1 }] },
+    { id: 'B', owner: 'U', wants: [{ id: 'C2', rank: 1 }, { id: 'X', rank: 2 }] },
+    { id: 'C1', owner: 'V', wants: [{ id: 'A' }], group: 'catan' },
+    { id: 'C2', owner: 'W', wants: [{ id: 'B' }], group: 'catan' },
+    { id: 'X', owner: 'Y', wants: [{ id: 'B' }] },
+  ];
+  const r = findTrades(items);
+  assertValid(items, r);
+  assert.equal(r.stats.numTrades, 4);
+  const got = new Set([r.receives.A, r.receives.B]);
+  assert.ok(got.has('X'));
+  assert.equal([...got].filter((g) => g.startsWith('C')).length, 1);
+});
+
+test('se queda con la copia de mejor prioridad', () => {
+  const items: MatchItem[] = [
+    { id: 'A', owner: 'U', wants: [{ id: 'C1', rank: 3 }] },
+    { id: 'B', owner: 'U', wants: [{ id: 'C2', rank: 1 }] },
+    { id: 'C1', owner: 'V', wants: [{ id: 'A' }], group: 'catan' },
+    { id: 'C2', owner: 'W', wants: [{ id: 'B' }], group: 'catan' },
+  ];
+  const r = findTrades(items);
+  assert.equal(r.receives.B, 'C2');
+  assert.equal(r.receives.A, undefined);
+  assert.deepEqual(r.removedWants, [{ item: 'A', wanted: 'C1' }]);
+});
+
+test('distintas personas sí pueden recibir copias del mismo juego', () => {
+  const items: MatchItem[] = [
+    { id: 'A', owner: 'U', wants: [{ id: 'C1' }] },
+    { id: 'B', owner: 'Z', wants: [{ id: 'C2' }] },
+    { id: 'C1', owner: 'V', wants: [{ id: 'A' }], group: 'catan' },
+    { id: 'C2', owner: 'W', wants: [{ id: 'B' }], group: 'catan' },
+  ];
+  const r = findTrades(items);
+  assert.equal(r.stats.numTrades, 4);
+  assert.equal(r.stats.duplicateRounds, 0);
+});
+
+test('instancias al azar con grupos: sin duplicados y solo trades marcados', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    const r0 = rng(seed * 101);
+    // Pocos títulos para forzar muchas copias repetidas.
+    const items = randomInstance(80, 12, seed, seed % 2 === 0).map((it) => ({ ...it, group: `g${Math.floor(r0() * 15)}` }));
+    // Más deseos para que haya conflictos.
+    for (const it of items) {
+      for (let t = 0; t < 4; t++) {
+        const o = items[Math.floor(r0() * items.length)];
+        if (o.id !== it.id && !it.wants.some((w) => w.id === o.id)) it.wants.push({ id: o.id });
+      }
+    }
+    const r = findTrades(items, { seed, iterations: 3 });
+    assertValid(items, r);
+    const received = new Set(Object.values(r.receives));
+    assert.deepEqual(new Set(Object.keys(r.receives)), received);
+  }
+});
