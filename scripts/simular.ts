@@ -10,6 +10,8 @@
 // sobre la misma entrada y compara. Los archivos de entrada y salida de TradeMaximizer
 // quedan en scripts/salida/ (ignorada por git: contienen las listas de deseos, con
 // códigos en lugar de nombres).
+// Con --reporte escribe scripts/salida/reporte.md CON NOMBRES REALES de juegos y personas
+// (para que un admin revise el resultado antes del cierre) y por consola solo cuenta problemas.
 //
 // scripts/.env.produccion (no se sube a git) lleva SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY
 // (la "Secret key" sb_secret_... de Project Settings → API Keys, o la service_role legacy).
@@ -18,6 +20,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTrades, type MatchItem, type MatchResult } from '../supabase/functions/_shared/matcher.ts';
+import { writeReport } from './reporte.ts';
 
 const URL_BASE = process.env.SUPABASE_URL?.replace(/\/$/, '');
 const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -67,27 +70,37 @@ interface Summary {
 function parseArgs(argv: string[]) {
   let eventId: string | undefined;
   let tm: string | undefined;
+  let report = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--tm') tm = argv[++i];
+    else if (argv[i] === '--reporte') report = true;
     else if (!argv[i].startsWith('--')) eventId = argv[i];
     else throw new Error(`Opción desconocida: ${argv[i]}`);
   }
   if (argv.includes('--tm') && !tm) throw new Error('Falta la ruta después de --tm.');
-  return { eventId, tm };
+  return { eventId, tm, report };
 }
 
 async function main() {
   if (!URL_BASE || !KEY) throw new Error('Faltan SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY (ver el encabezado del script).');
-  const { eventId, tm } = parseArgs(process.argv.slice(2));
+  const { eventId, tm, report } = parseArgs(process.argv.slice(2));
   if (tm && !existsSync(tm)) throw new Error(`No existe ${tm}.`);
 
   const q = eventId ? `id=eq.${encodeURIComponent(eventId)}` : 'status=eq.wanting&order=created_at.desc&limit=1';
   const [ev] = await get<EventRow[]>(`events?select=id,title,status&${q}`);
   if (!ev) throw new Error(eventId ? `No existe el evento ${eventId}.` : 'No hay ningún evento en etapa 2.');
 
-  const rows = await getAll<{ id: string; owner_id: string; bgg_id: number }>(
-    `event_items?select=id,owner_id,bgg_id&event_id=eq.${ev.id}&order=created_at,id`,
-  );
+  // Nombres solo con --reporte: sin esa opción el script no los lee.
+  const extra = report ? ',title,condition,language,profiles(display_name)' : '';
+  const rows = await getAll<{
+    id: string;
+    owner_id: string;
+    bgg_id: number;
+    title?: string;
+    condition?: string;
+    language?: string;
+    profiles?: { display_name: string } | null;
+  }>(`event_items?select=id,owner_id,bgg_id${extra}&event_id=eq.${ev.id}&order=created_at,id`);
   const ids = rows.map((r) => r.id);
 
   // Igual que advance-events: bloques de 200 juegos. Además se cuenta cuántas filas
@@ -277,6 +290,28 @@ async function main() {
   console.log('"Suma cuadrados" = suma de los tamaños de ciclo al cuadrado: menor = ciclos más cortos.');
   if (tm) console.log(`Archivos de TradeMaximizer (con códigos, sin nombres) en ${OUT_DIR}.`);
   console.log('Tiempos medidos en esta máquina. Nada se escribió en la base.');
+
+  if (report) {
+    const path = join(OUT_DIR, 'reporte.md');
+    mkdirSync(OUT_DIR, { recursive: true });
+    const counts = writeReport(path, {
+      eventTitle: ev.title,
+      items: rows.map((r) => ({
+        id: r.id,
+        owner: r.owner_id,
+        ownerName: r.profiles?.display_name ?? '(sin nombre)',
+        bggId: r.bgg_id,
+        title: r.title ?? '',
+        condition: r.condition ?? '',
+        language: r.language ?? '',
+        wants: wants.get(r.id) ?? [],
+      })),
+      result: con.r,
+    });
+    console.log('');
+    console.log(`Reporte CON NOMBRES REALES en ${path} (ignorado por git; no compartirlo: revela deseos).`);
+    for (const [label, n] of counts) console.log(`  ${n === 0 ? 'OK ' : '>> '} ${label}: ${n}`);
+  }
 }
 
 main().catch((err) => {
