@@ -31,7 +31,7 @@ Las etapas **nunca avanzan solas por fecha** (decisión de Chino): siempre las i
 
 ## Reglas importantes
 - `supabase/functions/_shared/matcher.ts` es el corazón: no usar dependencias, debe correr igual en Deno y Node. Todo cambio ahí exige `npm test` y, si es posible, `test:jar`.
-- Semántica del matcher: un juego propio se cambia por **uno** de los que el dueño marcó; nunca se intercambia entre juegos del mismo dueño; `rank` opcional (1 = más deseado), sin rank todos cuestan igual; nadie recibe dos copias del mismo juego (`group` = `bgg_id`: si pasa, se quita la opción menos prioritaria y se vuelve a resolver, nunca se agregan opciones que el dueño no marcó).
+- Semántica del matcher: un juego propio se cambia por **uno** de los que el dueño marcó; nunca se intercambia entre juegos del mismo dueño; `rank` opcional (1 = más deseado), sin rank todos cuestan igual; nadie recibe dos copias del mismo juego (`group` = `bgg_id`). Si el dueño marcó las mismas copias de un título en todos los juegos con que lo busca, se usa un nodo intermedio exacto (dummy item de TradeMaximizer); si no, se quita la opción menos prioritaria y se vuelve a resolver. Nunca se agregan opciones que el dueño no marcó. El archivo de TradeMaximizer (`event_inputs`) refleja ambas cosas.
 - Las listas de deseos (`item_wants`) son **privadas**: solo las ve el dueño del juego. No exponerlas en consultas, resultados ni logs.
 - Toda tabla nueva lleva RLS activada y políticas explícitas. Las escrituras de resultados solo las hace `service_role` desde la Edge Function.
 - No subir secretos: `web/.env` está en `.gitignore`. Los secretos de las funciones (`BGG_TOKEN`, `RESEND_API_KEY`, `APP_URL`, `EMAIL_FROM`) se configuran con `supabase secrets set`.

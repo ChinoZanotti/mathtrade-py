@@ -196,20 +196,37 @@ async function runMatching(ev: EventRow): Promise<string> {
   const result = findTrades(items, { seed, iterations });
 
   // Archivo de entrada en formato TradeMaximizer, para que cualquiera pueda verificar el resultado.
-  // Sin las opciones que el algoritmo quitó para evitar copias duplicadas: así
-  // TradeMaximizer llega a la misma cantidad de intercambios.
+  // Refleja la protección contra copias duplicadas para que TradeMaximizer llegue a la
+  // misma cantidad de intercambios: sin las opciones que el algoritmo quitó y con los
+  // nodos intermedios como dummy items (%D1, %D2, ...).
   const removed = new Set(result.removedWants.map((x) => `${x.item}|${x.wanted}`));
   const code = new Map(rows.map((r, i) => [r.id, `G${String(i + 1).padStart(4, '0')}`]));
   const clean = (s: string) => s.replace(/[()\r\n]/g, ' ').trim();
+  const userName = new Map(rows.map((r) => [r.owner_id, clean(r.profiles?.display_name ?? r.owner_id)]));
+  // juego -> (copia -> nombre del dummy que la reemplaza)
+  const dummyFor = new Map<string, Map<string, string>>();
+  const dummyLines: string[] = [];
+  result.copyGroups.forEach((cg, k) => {
+    const name = `%D${k + 1}`;
+    for (const item of cg.items) {
+      let m = dummyFor.get(item);
+      if (!m) dummyFor.set(item, (m = new Map()));
+      for (const copy of cg.copies) m.set(copy, name);
+    }
+    dummyLines.push(`(${userName.get(cg.owner)}) ${name} : ${cg.copies.map((id) => code.get(id)).join(' ')}`);
+  });
   const lines = ['#! SMALL-STEP=0 LINEAR-PRIORITIES REQUIRE-COLONS REQUIRE-USERNAMES HIDE-ERRORS', '', '!BEGIN-OFFICIAL-NAMES'];
   for (const r of rows) lines.push(`${code.get(r.id)} ${clean(r.title)}`);
   lines.push('!END-OFFICIAL-NAMES', '');
+  lines.push(...dummyLines);
   for (const r of rows) {
-    const w = (wants.get(r.id) ?? [])
-      .filter((id) => !removed.has(`${r.id}|${id}`))
-      .map((id) => code.get(id))
-      .filter(Boolean);
-    lines.push(`(${clean(r.profiles?.display_name ?? r.owner_id)}) ${code.get(r.id)} : ${w.join(' ')}`);
+    const w = new Set<string>();
+    for (const id of wants.get(r.id) ?? []) {
+      if (removed.has(`${r.id}|${id}`)) continue;
+      const name = dummyFor.get(r.id)?.get(id) ?? code.get(id);
+      if (name) w.add(name);
+    }
+    lines.push(`(${userName.get(r.owner_id)}) ${code.get(r.id)} : ${[...w].join(' ')}`);
   }
 
   // Reemplazar resultados previos (por si se reintenta).

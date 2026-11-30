@@ -2,8 +2,14 @@
 // Usa la service role key (se salta RLS): solo para desarrollo, nunca en producción.
 //
 //   npm run seed -- usuarios [cantidad]    crea usuarios prueba01@mathtrade.test, ... (clave: prueba1234)
-//   npm run seed -- juegos [evento] [max]  los inscribe y les carga de 1 a max juegos (etapa 1)
-//   npm run seed -- deseos [evento]        genera deseos al azar para sus juegos (etapa 2)
+//   npm run seed -- juegos [evento] [max] [titulos]
+//                                          los inscribe y les carga de 1 a max juegos (etapa 1);
+//                                          con [titulos] (p. ej. 6) se eligen entre pocos títulos
+//                                          para que haya muchas copias repetidas
+//   npm run seed -- deseos [evento] [copias]
+//                                          genera deseos al azar para sus juegos (etapa 2); con
+//                                          "copias", cada usuario marca copias del mismo título
+//                                          desde varios de sus juegos (para probar duplicados)
 //   npm run seed -- borrar                 borra los usuarios de prueba y todo lo suyo
 //
 // [evento] es el id del evento; si se omite, se usa el último creado.
@@ -105,7 +111,7 @@ async function users(count: number) {
   console.log(`Usuarios de prueba: ${created} creados, ${existing.size} ya existían. Clave de todos: ${PASSWORD}`);
 }
 
-async function items(eventId: string | undefined, max: number) {
+async function items(eventId: string | undefined, max: number, titles: number) {
   const ev = await getEvent(eventId);
   requireStatus(ev, 'listing', 'Los juegos se cargan en la etapa 1: avanzalo desde Admin.');
   const us = await testUsers();
@@ -120,11 +126,12 @@ async function items(eventId: string | undefined, max: number) {
   // Solo a quienes todavía no cargaron nada, para poder correrlo más de una vez.
   const have = await rest<{ owner_id: string }[]>(`event_items?select=owner_id&event_id=eq.${ev.id}`);
   const withItems = new Set(have.map((r) => r.owner_id));
+  const catalog = titles > 0 ? DEMO_GAMES.slice(0, titles) : DEMO_GAMES;
   const rows: Record<string, unknown>[] = [];
   for (const u of us) {
     if (withItems.has(u.id)) continue;
     const n = 1 + Math.floor(Math.random() * max);
-    for (const g of shuffle(DEMO_GAMES).slice(0, n)) {
+    for (const g of shuffle(catalog).slice(0, n)) {
       rows.push({
         event_id: ev.id,
         owner_id: u.id,
@@ -141,11 +148,13 @@ async function items(eventId: string | undefined, max: number) {
   console.log(`"${ev.title}": ${us.length} usuarios de prueba inscriptos, ${rows.length} juegos nuevos.`);
 }
 
-async function wants(eventId: string | undefined) {
+async function wants(eventId: string | undefined, copies: boolean) {
   const ev = await getEvent(eventId);
   requireStatus(ev, 'wanting', 'Los deseos se eligen en la etapa 2: avanzalo desde Admin.');
   const testIds = new Set((await testUsers()).map((u) => u.id));
-  const all = await rest<{ id: string; owner_id: string }[]>(`event_items?select=id,owner_id&event_id=eq.${ev.id}`);
+  const all = await rest<{ id: string; owner_id: string; bgg_id: number }[]>(
+    `event_items?select=id,owner_id,bgg_id&event_id=eq.${ev.id}`,
+  );
   const mine = all.filter((it) => testIds.has(it.owner_id));
   if (!mine.length) throw new Error('Los usuarios de prueba no tienen juegos en este evento.');
 
@@ -158,12 +167,26 @@ async function wants(eventId: string | undefined) {
   for (const it of mine) {
     const others = all.filter((o) => o.owner_id !== it.owner_id);
     const k = Math.min(others.length, 2 + Math.floor(Math.random() * 7));
-    for (const w of shuffle(others).slice(0, k)) rows.push({ item_id: it.id, wanted_item_id: w.id });
+    const picked = new Set(shuffle(others).slice(0, k).map((o) => o.id));
+    if (copies) {
+      // Todas las copias ajenas de un título "favorito" del dueño, igual para todos sus juegos:
+      // si el algoritmo no lo evitara, se llevaría varias copias del mismo juego.
+      const titles = [...new Set(others.map((o) => o.bgg_id))].sort((a, b) => a - b);
+      const fav = titles[hash(it.owner_id) % titles.length];
+      for (const o of others) if (o.bgg_id === fav) picked.add(o.id);
+    }
+    for (const id of picked) rows.push({ item_id: it.id, wanted_item_id: id });
   }
   for (let i = 0; i < rows.length; i += 500) {
     await rest('item_wants', { method: 'POST', body: JSON.stringify(rows.slice(i, i + 500)) });
   }
-  console.log(`"${ev.title}": ${rows.length} deseos para ${mine.length} juegos de prueba.`);
+  console.log(`"${ev.title}": ${rows.length} deseos para ${mine.length} juegos de prueba${copies ? ' (con copias repetidas)' : ''}.`);
+}
+
+function hash(s: string): number {
+  let h = 0;
+  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h;
 }
 
 async function remove() {
@@ -172,14 +195,14 @@ async function remove() {
   console.log(`Borrados ${us.length} usuarios de prueba (con sus inscripciones, juegos y deseos).`);
 }
 
-const [cmd, a, b] = process.argv.slice(2);
+const [cmd, a, b, c] = process.argv.slice(2);
 try {
   if (cmd === 'usuarios') await users(Number(a) || 8);
-  else if (cmd === 'juegos') await items(a, Number(b) || 3);
-  else if (cmd === 'deseos') await wants(a);
+  else if (cmd === 'juegos') await items(a, Number(b) || 3, Number(c) || 0);
+  else if (cmd === 'deseos') await wants(a === 'copias' ? undefined : a, a === 'copias' || b === 'copias');
   else if (cmd === 'borrar') await remove();
   else {
-    console.log('Uso: npm run seed -- usuarios [cantidad] | juegos [evento] [max] | deseos [evento] | borrar');
+    console.log('Uso: npm run seed -- usuarios [cantidad] | juegos [evento] [max] [titulos] | deseos [evento] [copias] | borrar');
     process.exit(1);
   }
 } catch (err) {
