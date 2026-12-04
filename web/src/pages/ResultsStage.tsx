@@ -4,6 +4,7 @@ import type { EventItem, TradeEvent, Trade } from '../lib/types';
 import ItemCard from '../components/ItemCard';
 import SkeletonItems from '../components/Skeleton';
 import { friendlyError } from '../lib/errors';
+import { fetchAll } from '../lib/fetchAll';
 
 interface Stats {
   numItems: number;
@@ -16,19 +17,31 @@ export default function ResultsStage({ event, userId }: { event: TradeEvent; use
   const [items, setItems] = useState<EventItem[] | null>(null);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  // Por cada juego que recibo: cuántos juegos de su ciclo faltan en la mesa (solo la cantidad).
+  const [missing, setMissing] = useState<Map<string, number>>(new Map());
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
-    const [it, tr, rs] = await Promise.all([
-      supabase.from('event_items').select('*, profiles:profiles!owner_id(display_name)').eq('event_id', event.id),
+    const [it, tr, rs, mc] = await Promise.all([
+      fetchAll<EventItem>((from, to) =>
+        supabase
+          .from('event_items')
+          .select('*, profiles:profiles!owner_id(display_name)')
+          .eq('event_id', event.id)
+          .order('id')
+          .range(from, to),
+      ),
       supabase.from('trades').select('*').eq('event_id', event.id).order('cycle_no').order('cycle_position'),
       supabase.from('event_results').select('stats').eq('event_id', event.id).maybeSingle(),
+      supabase.rpc('my_trade_cycles', { p_event: event.id }),
     ]);
     if (it.error || tr.error) return setError(friendlyError(it.error ?? tr.error, 'No pudimos cargar los resultados.'));
-    setItems(it.data as unknown as EventItem[]);
+    setItems(it.data);
     setTrades(tr.data as Trade[]);
     setStats((rs.data?.stats as Stats | undefined) ?? null);
+    // Si falla, simplemente no se muestra el estado de retención.
+    setMissing(new Map(((mc.data ?? []) as { item_id: string; missing: number }[]).map((r) => [r.item_id, r.missing])));
   }, [event.id]);
 
   useEffect(() => {
@@ -71,13 +84,21 @@ export default function ResultsStage({ event, userId }: { event: TradeEvent; use
       )}
 
       <h3>Tus intercambios</h3>
+      {myTraded.length > 0 && (
+        <p className="alert">
+          El día del evento llevá tus juegos a la mesa de la organización. Cada juego se entrega recién cuando llegaron{' '}
+          <strong>todos los juegos de su ciclo</strong>; si un ciclo no se completa, se cancela y cada uno recupera su juego.
+        </p>
+      )}
       {myItems.length === 0 && <p className="muted">No cargaste juegos en este evento.</p>}
       <div className="stack">
         {myTraded.map((mi) => {
           const t = tradeByItem.get(mi.id)!;
           const getting = byId.get(t.receives_item_id);
           const sendToItem = byId.get(receiverOf.get(mi.id) ?? '');
-          const sent = tradeByItem.get(receiverOf.get(mi.id) ?? '')?.delivered_at;
+          // La fila de quien recibe mi juego: ahí está el estado de mi juego.
+          const out = tradeByItem.get(receiverOf.get(mi.id) ?? '');
+          const left = missing.get(mi.id);
           return (
             <div key={mi.id} className="card trade">
               <div className="trade-col">
@@ -85,8 +106,20 @@ export default function ResultsStage({ event, userId }: { event: TradeEvent; use
                 <ItemCard item={mi} mine showOwner={false} />
                 {sendToItem && (
                   <p className="small">
-                    Se lo entregás a <strong>{sendToItem.profiles?.display_name}</strong>
-                    {sent && <> <span className="pill ok">Entregado ✓</span></>}
+                    Se lo entregás a <strong>{sendToItem.profiles?.display_name}</strong>{' '}
+                    {out?.returned_at ? (
+                      <span className="pill">Te lo devolvimos</span>
+                    ) : out?.cancelled_at ? (
+                      <span className="pill">
+                        {out.received_at ? 'Ciclo cancelado: retirá tu juego en la mesa' : 'Ciclo cancelado'}
+                      </span>
+                    ) : out?.delivered_at ? (
+                      <span className="pill ok">Entregado ✓</span>
+                    ) : out?.received_at ? (
+                      <span className="pill ok">En la mesa ✓</span>
+                    ) : (
+                      <span className="pill warn">Llevalo a la mesa</span>
+                    )}
                   </p>
                 )}
               </div>
@@ -98,8 +131,19 @@ export default function ResultsStage({ event, userId }: { event: TradeEvent; use
                 {getting && <ItemCard item={getting} />}
                 {getting && (
                   <p className="small">
-                    Te lo entrega <strong>{getting.profiles?.display_name}</strong>
-                    {t.delivered_at && <> <span className="pill ok">Recibido ✓</span></>}
+                    Te lo entrega <strong>{getting.profiles?.display_name}</strong>{' '}
+                    {t.delivered_at ? (
+                      <span className="pill ok">Recibido ✓</span>
+                    ) : t.cancelled_at ? (
+                      <span className="pill">Ciclo cancelado</span>
+                    ) : left === undefined ? null : left > 0 ? (
+                      <span className="pill warn">
+                        Retenido: {left === 1 ? 'falta' : 'faltan'} {left} {left === 1 ? 'juego' : 'juegos'} del ciclo
+                        {!out?.received_at && ' (contando el tuyo)'}
+                      </span>
+                    ) : (
+                      <span className="pill ok">Listo para retirar</span>
+                    )}
                   </p>
                 )}
               </div>

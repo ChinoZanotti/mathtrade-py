@@ -42,8 +42,17 @@ export interface Trade {
   receives_item_id: string;
   cycle_no: number;
   cycle_position: number;
+  /** El juego `receives_item_id` ya se le dio al dueño de `item_id`. */
   delivered_at: string | null;
   delivered_by: string | null;
+  /** El juego `receives_item_id` llegó a la mesa de la organización ("En mesa"). */
+  received_at: string | null;
+  received_by: string | null;
+  /** El ciclo se canceló (hora de corte); se marca en todas sus filas. */
+  cancelled_at: string | null;
+  /** El juego `receives_item_id` se le devolvió a su dueño tras cancelar el ciclo. */
+  returned_at: string | null;
+  returned_by: string | null;
 }
 
 /** Fila de `admin_event_participants` (solo admins). */

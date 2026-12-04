@@ -1322,6 +1322,93 @@ div.alert {
   font-weight: 800;
 }
 
+/* Retención por ciclo (admin): recepción, entrega, ciclos y devoluciones */
+.trades-admin {
+  --sticky-top: 76px;
+}
+.trades-toolbar {
+  position: sticky;
+  top: var(--sticky-top);
+  z-index: 5;
+  background: var(--bg);
+  padding: 8px 0;
+}
+.trades-toolbar .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.pill.warn {
+  background: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.cycle-summary {
+  margin: 8px 0 4px;
+}
+.progress.thin {
+  height: 8px;
+  margin: 8px 0 4px;
+}
+.cycle-actions {
+  margin: 10px 0 0;
+}
+.game-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.game-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.game-row .delivery-body {
+  flex: 1;
+}
+.game-row.done {
+  background: var(--ok-bg);
+}
+.game-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  max-width: 50%;
+}
+@media (max-width: 640px) {
+  .trades-admin {
+    --sticky-top: 120px;
+  }
+  /* Las 4 pestañas no entran en una línea: grilla de 2×2 a todo el ancho. */
+  .trades-toolbar .segmented {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    border-radius: var(--radius-sm);
+  }
+  .trades-toolbar .segmented button {
+    border-radius: 10px;
+  }
+  /* El botón queda al lado del juego si entra; si no, baja a la derecha. */
+  .game-row {
+    flex-wrap: wrap;
+  }
+  .game-row .delivery-body {
+    flex: 1 1 140px;
+  }
+  .game-actions {
+    max-width: none;
+    margin-left: auto;
+  }
+}
+
 /* Login */
 .login-wrap {
   min-height: 100vh;

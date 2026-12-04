@@ -8,7 +8,7 @@ Etapas (`events.status`): `upcoming` → `listing` → `wanting` → `processing
 2. `listing` (~1 mes): cada uno carga sus juegos (`event_items`), buscándolos en BGG. Estado e idioma obligatorios.
 3. `wanting` (~1 mes): cada uno ve el catálogo y, por cada juego propio, marca los juegos por los que lo cambiaría (`item_wants`).
 4. Al cerrar, `advance-events` corre el algoritmo y guarda `trades`, `event_results` y `event_inputs`.
-5. En el evento presencial, los admins marcan cada juego entregado en `/admin/events/:id/intercambios` (`trades.delivered_at`); los participantes lo ven en solo lectura.
+5. En el evento presencial se **retiene por ciclo**: en `/admin/events/:id/intercambios` los admins marcan cada juego que llega a la mesa (Recepción, `trades.received_at`) y un juego se entrega (`delivered_at`) recién cuando todos los juegos de su ciclo están en la mesa. A la hora de corte los ciclos incompletos se cancelan (`cancelled_at`) y lo que estaba en mesa se devuelve (`returned_at`). Las reglas las hace cumplir el trigger `trades_guard` (0007). El participante ve el estado en solo lectura y, por `my_trade_cycles`, solo cuántos juegos faltan en su ciclo, nunca quiénes.
 
 En *Administrar*, cada evento tiene un panel de participantes (`/admin/events/:id/participantes`): inscriptos, quién cargó juegos y su email. El email sale de `auth.users` mediante la función `admin_event_participants`, que solo responde a admins.
 
